@@ -1,0 +1,113 @@
+name: Build image
+run-name: "Build PG ${{ inputs.pg_major }} ${{ inputs.variant }}${{ inputs.publish && ' (publish)' || '' }}"
+
+# Manual only: pushing commits never builds or publishes anything.
+on:
+  workflow_dispatch:
+    inputs:
+      pg_major:
+        description: PostgreSQL major version
+        type: choice
+        options: ["18", "19"]
+        default: "18"
+      variant:
+        description: Image variant (postgis and geo-timescale require PG 18)
+        type: choice
+        options: [postgis, geo, geo-timescale]
+        default: geo-timescale
+      timescaledb_keep:
+        description: Older TimescaleDB versions to keep for upgrades, e.g. "2.32.3" (usually empty)
+        type: string
+        default: ""
+      publish:
+        description: Push to Docker Hub after the test passes
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ inputs.pg_major }}-${{ inputs.variant }}
+
+env:
+  IMAGE: tkahng/postgres
+  PG_MAJOR: ${{ inputs.pg_major }}
+  VARIANT: ${{ inputs.variant }}
+  TIMESCALEDB_KEEP_VERSIONS: ${{ inputs.timescaledb_keep }}
+  TARGET: pg${{ inputs.pg_major }}-${{ inputs.variant }}
+
+jobs:
+  # Each architecture is built and tested on its own runner, without emulation.
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    name: Build and test (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    outputs:
+      amd64: ${{ steps.push.outputs.amd64 }}
+      arm64: ${{ steps.push.outputs.arm64 }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Check that this combination is supported
+        run: |
+          if ! docker buildx bake "$TARGET" --print; then
+            echo "::error::PG $PG_MAJOR + $VARIANT is not supported. See docker-bake.hcl for valid combinations."
+            exit 1
+          fi
+
+      - name: Build for testing
+        run: docker buildx bake "$TARGET" --pull --load
+
+      - name: Smoke test
+        run: scripts/smoke-test.sh "$IMAGE:$PG_MAJOR-$VARIANT" "$PG_MAJOR" "$VARIANT"
+
+      - uses: docker/login-action@v4
+        if: inputs.publish
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Reuses the layers built above. No tag moves until both architectures pass.
+      - name: Push without a tag
+        id: push
+        if: inputs.publish
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          docker buildx bake "$TARGET" --metadata-file "$RUNNER_TEMP/meta.json" \
+            --set "*.tags=$IMAGE" --set "*.output=type=image,push-by-digest=true,name-canonical=true,push=true"
+          echo "$ARCH=$(jq -er --arg t "$TARGET" '.[$t]["containerimage.digest"]' "$RUNNER_TEMP/meta.json")" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Tag both architectures as one image
+        env:
+          AMD64: ${{ needs.build.outputs.amd64 }}
+          ARM64: ${{ needs.build.outputs.arm64 }}
+        run: |
+          DATE=$(date -u +%Y%m%d) docker buildx bake "$TARGET" --print > "$RUNNER_TEMP/bake.json"
+          mapfile -t tags < <(jq -r --arg t "$TARGET" '.target[$t].tags[] | "--tag=" + .' "$RUNNER_TEMP/bake.json")
+          docker buildx imagetools create "${tags[@]}" "$IMAGE@$AMD64" "$IMAGE@$ARM64"
