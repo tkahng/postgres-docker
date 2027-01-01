@@ -78,9 +78,31 @@ Leave out `timescaledb` for `geo`. To go from `geo-timescale` to `geo`, first
 drop the timescaledb extension, which means moving any hypertables out.
 
 **New PG major (18 to 19):** switching the image is not enough; PG 19 refuses to
-start on an 18 volume. Start 19 on a new volume and restore a dump into it.
+start on an 18 volume. Start the new image as a second container on a new volume,
+stop the app, then copy each database:
 
-**New Debian release (for example trixie to its successor):** also dump and restore, because text
+```sh
+scripts/migrate.sh <old-container> <new-container> mydb
+```
+
+It checks that the new image has every extension in use, dumps, restores and
+compares row counts. The old container is only read from, and the `.dump` file
+stays in the current directory as a backup. To rehearse while the app is running,
+set `ALLOW_CONNECTIONS=1`; counts can then differ if the app writes meanwhile.
+
+- It needs free disk space for the dump, and the app is down while it runs.
+- Missing roles are created with their old passwords. Roles that already exist in
+  the new container are left alone.
+- `GRANT`s on the database itself and custom server settings are not copied.
+- TimescaleDB must be the same version on both sides, and has no PG 19 package yet.
+
+**On Dokploy:** create a second database service with the new image and the same
+database name. SSH to the server, find both containers with `docker ps`, and run
+the script there. Then point the app at the new service. Use a tag that starts with the
+PG version, such as `18-geo-timescale`: for `latest`, Dokploy picks a data path that
+PG 18 does not use.
+
+**New Debian release (for example trixie to its successor):** also use the script, because text
 indexes can break when glibc changes.
 
 ## Add a version or variant
