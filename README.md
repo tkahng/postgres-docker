@@ -32,6 +32,8 @@ Pushing commits builds nothing. Go to **Actions > Build image > Run workflow**, 
 gh workflow run build-image.yml -f pg_major=18 -f variant=geo-timescale
 ```
 
+It builds and tests amd64 and arm64 separately, and publishes only if both pass.
+
 ## Build and test locally
 
 ```sh

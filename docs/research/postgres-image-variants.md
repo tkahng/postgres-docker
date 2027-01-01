@@ -1,6 +1,7 @@
 # Building Postgres image variants on demand
 
 Researched 2026-12-29 and 2026-12-30. "Tested" means built and run locally on arm64.
+The smoke test also passes on amd64, under emulation.
 
 ## Decision
 
@@ -157,8 +158,8 @@ adds only about 7 MB on top of PostGIS and is off until enabled.
   `shared_preload_libraries` set by hand first.
 - Tested: `19-geo` refuses to start on a PG 18 volume, and the data was still
   intact when opened with 18 again.
-- Both platforms build on one runner using emulation. Docker offers
-  [native runners per platform][multi] if that becomes slow.
+- Each platform is built and smoke-tested on its [own native runner][multi]. Tags
+  are only moved once both pass. `postgis/postgis` itself is published for amd64 only.
 
 [cnpg]: https://github.com/cloudnative-pg/postgres-containers/blob/main/docker-bake.hcl
 [postgis]: https://github.com/postgis/docker-postgis/blob/master/Dockerfile.template
